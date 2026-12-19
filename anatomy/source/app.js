@@ -94,8 +94,8 @@ const DIM = variant(d => { d.transparent = true; d.opacity = 0.09; d.depthWrite 
 DIM.muscle.opacity = 0.045; DIM.conn.opacity = 0.03;
 const HOVER = variant(d => { d.emissive.set(0x1b4c5e); d.emissiveIntensity = 0.6; });
 const matCache = new Map();
-function matsFor(color, { opacity = 1 } = {}) {
-  const key = color + ':' + opacity;
+function matsFor(color, { opacity = 1, skin = false } = {}) {
+  const key = color + ':' + opacity + (skin ? ':skin' : '');
   if (matCache.has(key)) return matCache.get(key);
   const base = mk(color, { roughness: 0.55 });
   if (opacity < 1) { base.transparent = true; base.opacity = opacity; base.depthWrite = false; }
@@ -120,6 +120,13 @@ function setMuscleOpacity(v) {
     set[k].opacity = v; set[k].transparent = v < 0.99; set[k].depthWrite = v > 0.6; set[k].needsUpdate = true;
   }
 }
+// skin & surface regions: solid by default, see-through with the Skin opacity slider
+const skinMats = new Set();
+function setSkinOpacity(v) {
+  for (const m of skinMats) for (const d of [m.base, m.hover]) {
+    d.opacity = v; d.transparent = v < 0.99; d.depthWrite = v > 0.6; d.needsUpdate = true;
+  }
+}
 
 // ---------- state ----------
 // entries: every searchable structure, loaded or not. mesh is filled in once its system loads.
@@ -131,6 +138,7 @@ const loaded = { bone: false, muscle: false, attach: false, ...Object.fromEntrie
 const attachMeshes = [];
 const layers = { bone: true, muscle: false, cart: false, conn: false, attach: false, ...Object.fromEntries(EXTRA_IDS.map(k => [k, false])) };
 let muscleOpacity = 1;
+let skinOpacity = 1;
 let selected = new Set();
 let hovered = null;
 let fade = true;
@@ -214,6 +222,7 @@ function refresh() {
   ao.enabled = aoWanted && !(selected.size && fade);
   for (const k of Object.keys(layers)) $('#L-' + k).checked = layers[k];
   $('#opwrap').hidden = !layers.muscle;
+  $('#skinopwrap').hidden = !layers.region;
   $('#lock-label').textContent = locked ? 'Unlock' : 'Focus & lock';
   $('#lock').classList.toggle('primary', !!locked);
   $('#lockbar').hidden = !locked;
@@ -268,7 +277,8 @@ function addSystem(sys, root) {
       info = e.info;
       e.mesh = o;
       o.userData.kind = info.conn ? 'conn' : 'tissue';
-      o.userData.mats = matsFor(colorFor(info.system, info.base, list.length), { opacity: sys === 'region' ? 0.6 : info.conn ? 0.5 : 1 });
+      o.userData.mats = matsFor(colorFor(info.system, info.base, list.length), { opacity: info.conn ? 0.5 : 1, skin: sys === 'region' });
+      if (sys === 'region') { skinMats.add(o.userData.mats); setSkinOpacity(skinOpacity); }
     }
     o.userData.info = info;
     o.renderOrder = sys === 'region' ? 5 : sys === 'muscle' ? 2 : 1;
@@ -475,6 +485,8 @@ function pick(e) {
   if (selected.size && fade) { const h = hits.find(h => selected.has(h.object)); if (h) return h.object; }
   // see-through muscles: clicks go to the bone underneath
   if (layers.muscle && muscleOpacity < 0.6) { const h = hits.find(h => h.object.userData.info.system === 'bone'); if (h) return h.object; }
+  // see-through skin: clicks go to whatever is underneath
+  if (layers.region && skinOpacity < 0.6) { const h = hits.find(h => h.object.userData.info.system !== 'region'); if (h) return h.object; }
   return hits[0]?.object || null;
 }
 let down = null, lastTap = 0;
@@ -643,11 +655,12 @@ $('#chips').addEventListener('click', e => {
 $('#L-bone').onchange = e => { layers.bone = e.target.checked; refresh(); if (!selected.size) showInfo([]); };
 $('#L-muscle').onchange = e => { if (e.target.checked) ensureLayer('muscle'); else { layers.muscle = false; refresh(); } };
 $('#L-cart').onchange = e => { layers.cart = e.target.checked; refresh(); };
-$('#sys-list').insertAdjacentHTML('beforeend', EXTRA_IDS.map(k => `<label class="tog"><input type="checkbox" id="L-${k}"><span class="sw" style="background:${SYSTEMS[k].swatch}"></span>${SYSTEMS[k].label} <em id="load-${k}"></em></label>`).join(''));
+$('#sys-list').insertAdjacentHTML('beforeend', EXTRA_IDS.map(k => `<label class="tog"><input type="checkbox" id="L-${k}"><span class="sw" style="background:${SYSTEMS[k].swatch}"></span>${SYSTEMS[k].label} <em id="load-${k}"></em></label>${k === 'region' ? '<div id="skinopwrap" class="op" hidden><span>Skin opacity</span><input type="range" id="skinop" min="0.12" max="1" step="0.02" value="1"></div>' : ''}`).join(''));
 for (const k of EXTRA_IDS) $('#L-' + k).onchange = e => { if (e.target.checked) ensureLayer(k); else { layers[k] = false; refresh(); if (!selected.size) showInfo([]); } };
 $('#L-attach').onchange = e => { if (e.target.checked) ensureLayer('attach'); else { layers.attach = false; refresh(); } };
 $('#L-conn').onchange = e => { layers.conn = e.target.checked; if (layers.conn) ensureLayer('muscle'); refresh(); };
 $('#op').oninput = e => { muscleOpacity = +e.target.value; setMuscleOpacity(muscleOpacity); };
+$('#skinop').oninput = e => { skinOpacity = +e.target.value; setSkinOpacity(skinOpacity); };
 const layersPanel = $('#layers');
 layersPanel.classList.toggle('shown', innerWidth >= 720);
 $('#layers-btn').onclick = () => { layersPanel.classList.toggle('shown'); placeUI(); refresh(); };
